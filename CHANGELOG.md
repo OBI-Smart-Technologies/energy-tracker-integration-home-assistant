@@ -12,6 +12,13 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The integration is listed under *Energy → Meters & monitoring* and *Plugs & switches* when
   browsing the Marketplace.
 
+### Fixed
+
+- Statistics no longer stay stuck when the integration is reloaded in the same hour in
+  which a device delivered its first readings, or its first readings after several hours
+  offline. The import now falls back to the full history when the catch-up finds no stored
+  hour to continue from.
+
 ## 1.0.1 - 2026-11-04
 
 ### Changed
