@@ -481,20 +481,28 @@ class ObiEnergyTrackerCoordinator(DataUpdateCoordinator[ObiEnergyTrackerData]):
             if not bridge.devices:
                 continue
             duration = None if full else await self._async_catch_up_duration(bridge)
-            try:
-                readings = await self.client.async_get_bridge_measures(
+            complete = await self._async_import_bridge(bridge, duration)
+            if duration is not None and not complete:
+                _LOGGER.debug(
+                    "Catch-up for bridge %s has nothing to continue from, "
+                    "importing the full history",
                     bridge.id,
-                    measures=tuple(STATISTIC_MEASURES),
-                    duration=duration,
                 )
-            except ObiEnergyTrackerError:
-                _LOGGER.warning(
-                    "Failed to fetch historical data for bridge %s", bridge.id
-                )
-                continue
+                await self._async_import_bridge(bridge, None)
 
-            warmup = 0 if duration is None else STATISTICS_WARMUP_BUCKETS
-            await self._async_write_bridge_statistics(bridge, readings, warmup)
+    async def _async_import_bridge(self, bridge: Bridge, duration: str | None) -> bool:
+        try:
+            readings = await self.client.async_get_bridge_measures(
+                bridge.id,
+                measures=tuple(STATISTIC_MEASURES),
+                duration=duration,
+            )
+        except ObiEnergyTrackerError:
+            _LOGGER.warning("Failed to fetch historical data for bridge %s", bridge.id)
+            return True
+
+        warmup = 0 if duration is None else STATISTICS_WARMUP_BUCKETS
+        return await self._async_write_bridge_statistics(bridge, readings, warmup)
 
     async def _async_resolve_labels(self) -> None:
         translations = await translation.async_get_translations(
@@ -549,17 +557,20 @@ class ObiEnergyTrackerCoordinator(DataUpdateCoordinator[ObiEnergyTrackerData]):
         bridge: Bridge,
         measures: dict[str, dict[Measure, list[MeasureRecord]]],
         warmup: int,
-    ) -> None:
+    ) -> bool:
+        complete = True
         for device in bridge.devices:
             series = measures.get(device.id, {})
             for measure, key in STATISTIC_MEASURES.items():
-                await self._async_write_statistics(
+                written = await self._async_write_statistics(
                     device,
                     measure,
                     key,
                     _statistic_readings(series, measure),
                     warmup,
                 )
+                complete = complete and written
+        return complete
 
     async def _async_advance_statistics(
         self, bridge: Bridge, measures: dict[str, dict[Measure, list[MeasureRecord]]]
@@ -617,9 +628,9 @@ class ObiEnergyTrackerCoordinator(DataUpdateCoordinator[ObiEnergyTrackerData]):
         key: str,
         readings: list[MeasureRecord] | None,
         warmup: int,
-    ) -> None:
+    ) -> bool:
         if not readings:
-            return
+            return True
 
         buckets = cumulative(hourly_buckets(readings))[warmup:]
         if not buckets:
@@ -628,18 +639,18 @@ class ObiEnergyTrackerCoordinator(DataUpdateCoordinator[ObiEnergyTrackerData]):
                 measure,
                 device.id,
             )
-            return
+            return False
 
         statistic_id = _statistic_id(device.id, key)
         anchor = await self._async_statistic_sum_at(statistic_id, buckets[0][0].start)
         if warmup and anchor is None:
             _LOGGER.debug(
-                "No %s statistic at %s for device %s, waiting for the next full import",
+                "No %s statistic at %s for device %s",
                 measure,
                 buckets[0][0].start.isoformat(),
                 device.id,
             )
-            return
+            return False
 
         self._write(
             device,
@@ -648,6 +659,7 @@ class ObiEnergyTrackerCoordinator(DataUpdateCoordinator[ObiEnergyTrackerData]):
             _baseline_shift(buckets, anchor),
             to_series(readings)[-1],
         )
+        return True
 
     @callback
     def _write(

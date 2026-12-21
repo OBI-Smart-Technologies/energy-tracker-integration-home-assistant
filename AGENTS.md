@@ -170,6 +170,11 @@ Assistant instance*.
   catch-up otherwise. `_async_catch_up_duration()` returns `None` as soon as any
   statistic of the bridge has no row, and otherwise takes the **oldest** last row across
   every device and measure, minus `CATCH_UP_MARGIN` (2h).
+- A catch-up that has readings but cannot write them falls back to the full history once.
+  That happens when the last stored hour is also the first hour of the response: the
+  warmup drops that bucket and the next hour has no stored sum. Without the fallback no
+  cursor is seeded, the last stored hour never moves, and every later setup fails the same
+  way. A device without any readings does not trigger it.
 - `STATISTICS_WARMUP_BUCKETS` (1) belongs to the setup paths only, because those still
   recompute from a response: the first reading of a span has no predecessor, so the
   increment that began before it is missing from the bucket that reading falls into. The

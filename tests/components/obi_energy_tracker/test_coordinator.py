@@ -1419,6 +1419,46 @@ class TestStatisticsImport:
 
         assert _hours(mock_api) in (11, 12)
 
+    @pytest.mark.parametrize("hours", [0, 20])
+    async def test_catch_up_without_an_anchor_imports_the_full_history(
+        self,
+        hass: HomeAssistant,
+        mock_api: AsyncMock,
+        freezer: FrozenDateTimeFactory,
+        hours: int,
+    ) -> None:
+        await hass.config.async_set_time_zone("UTC")
+        start = datetime(2026, 1, 1, 10, 35, tzinfo=UTC)
+        freezer.move_to(start + timedelta(minutes=21))
+        mock_api.async_get_bridge_measures.return_value = _measures(
+            **{"sensor-001": {"energy": self._series(start=start, count=5)}}
+        )
+        first = _make_coordinator(hass, mock_api)
+        await first.async_setup()
+        await first.async_import_historical_statistics()
+        await async_wait_recording_done(hass)
+
+        freezer.move_to(start + timedelta(hours=hours, minutes=23))
+        series = self._series(start=start, count=hours * 12 + 5)
+        mock_api.async_get_bridge_measures.return_value = _measures(
+            **{"sensor-001": {"energy": series}}
+        )
+        reloaded = _make_coordinator(hass, mock_api)
+        await reloaded.async_setup()
+        mock_api.async_get_bridge_measures.reset_mock()
+        await reloaded.async_import_historical_statistics()
+        await async_wait_recording_done(hass)
+
+        durations = [
+            call.kwargs["duration"]
+            for call in mock_api.async_get_bridge_measures.await_args_list
+        ]
+        assert durations == [f"PT{hours + 3}H", None]
+        assert reloaded._cursors[("sensor-001", "consumption")].time == series[-1].time
+        assert await self._last_sum(
+            hass, f"{DOMAIN}:sensor_001_consumption"
+        ) == pytest.approx(12.0 * (len(series) - 1))
+
     async def test_missing_statistic_forces_the_full_history(
         self, hass: HomeAssistant, mock_api: AsyncMock
     ) -> None:
